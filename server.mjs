@@ -41,7 +41,7 @@ wss.on("connection", (s, req) => {
   });
   const rate = setInterval(() => (remaining = 120), 1000);
   s.on("message", (buf) => {
-    if (--remaining < 0 || (!host && buf.length > 512)) return s.close(1008);
+    if (--remaining < 0) return s.close(1008);
     let m;
     try {
       m = JSON.parse(buf);
@@ -67,6 +67,12 @@ wss.on("connection", (s, req) => {
       send(s, { type: "begin" });
       return;
     }
+    if (
+      s.peer?.readyState === 1 &&
+      ["signal", "ping", "pong"].includes(m?.type)
+    )
+      return send(s.peer, m);
+    if (!host && buf.length > 512) return s.close(1008);
     if (!s.peer || m?.type !== (host ? "frame" : "input")) return;
     if (
       s.peer.readyState === 1 &&
