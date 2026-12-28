@@ -1,0 +1,80 @@
+import { createServer } from "node:http";
+import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { WebSocketServer } from "ws";
+const html = readFileSync(new URL("./index.html", import.meta.url));
+const server = createServer((req, res) => {
+  if (req.url !== "/") {
+    res.writeHead(404).end();
+    return;
+  }
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.end(html);
+});
+const rooms = new Map(),
+  wss = new WebSocketServer({ server, path: "/coop", maxPayload: 8192 });
+wss.on("connection", (s, req) => {
+  if (
+    wss.clients.size > 200 ||
+    !["https://", "http://"].some(
+      (prefix) => req.headers.origin === prefix + req.headers.host,
+    )
+  )
+    return s.close(1008);
+  let host = false,
+    code,
+    remaining = 120,
+    alive = true;
+  const send = (sock, data) => sock.send(JSON.stringify(data));
+  const timer = setInterval(() => {
+    if (!alive) return s.terminate();
+    alive = false;
+    s.ping();
+  }, 15000);
+  s.on("pong", () => (alive = true));
+  s.on("error", () => s.terminate());
+  s.on("close", () => {
+    clearInterval(timer);
+    clearInterval(rate);
+    if (host) rooms.delete(code);
+    s.peer?.close(1000, "left");
+  });
+  const rate = setInterval(() => (remaining = 120), 1000);
+  s.on("message", (buf) => {
+    if (--remaining < 0 || (!host && buf.length > 512)) return s.close(1008);
+    let m;
+    try {
+      m = JSON.parse(buf);
+    } catch {
+      return s.close(1008);
+    }
+    if (!s.peer && !host) {
+      if (m?.type === "create") {
+        host = true;
+        do {
+          code = randomBytes(4).toString("hex").toUpperCase();
+        } while (rooms.has(code));
+        rooms.set(code, s);
+        send(s, { type: "code", code });
+        return;
+      }
+      const other = rooms.get(m?.code);
+      if (m?.type !== "join" || !other || other.peer || other.readyState !== 1)
+        return s.close(1008, "unavailable");
+      other.peer = s;
+      s.peer = other;
+      send(other, { type: "begin" });
+      send(s, { type: "begin" });
+      return;
+    }
+    if (!s.peer || m?.type !== (host ? "frame" : "input")) return;
+    if (
+      s.peer.readyState === 1 &&
+      (s.peer.bufferedAmount < 65536 || m.end || m.key)
+    )
+      send(s.peer, m);
+  });
+});
+server.listen(Number(process.env.PORT || 3000), "0.0.0.0", () =>
+  console.log("NEON CO-OP ready"),
+);
