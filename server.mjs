@@ -13,6 +13,17 @@ const server = createServer((req, res) => {
 });
 const rooms = new Map(),
   wss = new WebSocketServer({ server, path: "/coop", maxPayload: 8192 });
+function notify() {
+  for (const client of wss.clients) {
+    if (!client.watch || client.readyState !== 1 || client.bufferedAmount > 16384) continue;
+    const invites = client.watch.flatMap(key => {
+      const room = rooms.get(key);
+      return room && !room.peer ? [[key, room.versus]] : [];
+    });
+    client.send(JSON.stringify({ type: 'invites', invites }));
+  }
+}
+const validKey = key => typeof key === 'string' && /^[a-f0-9]{48}$/.test(key);
 wss.on("connection", (s, req) => {
   if (
     wss.clients.size > 200 ||
@@ -36,7 +47,10 @@ wss.on("connection", (s, req) => {
   s.on("close", () => {
     clearInterval(timer);
     clearInterval(rate);
-    if (host) rooms.delete(code);
+    if (host) {
+      rooms.delete(code);
+      if (validKey(code)) notify();
+    }
     s.peer?.close(1000, "left");
   });
   const rate = setInterval(() => (remaining = 120), 1000);
@@ -48,7 +62,23 @@ wss.on("connection", (s, req) => {
     } catch {
       return s.close(1008);
     }
+    if (s.watch) return;
     if (!s.peer && !host) {
+      if (m?.type === 'watch' && Array.isArray(m.keys)) {
+        s.watch = m.keys.slice(0, 50).filter(validKey);
+        notify();
+        return;
+      }
+      if (m?.type === 'invite' && validKey(m.key)) {
+        if (rooms.has(m.key)) return s.close(1008, 'busy');
+        host = true;
+        code = m.key;
+        s.versus = m.versus === true;
+        rooms.set(code, s);
+        send(s, { type: 'waiting' });
+        notify();
+        return;
+      }
       if (m?.type === "create") {
         host = true;
         do {
@@ -64,7 +94,9 @@ wss.on("connection", (s, req) => {
         return s.close(1008, "unavailable");
       other.peer = s;
       s.peer = other;
-      const begin = { type: "begin", versus: other.versus };
+      const begin = { type: "begin", versus: other.versus,
+        friend: validKey(m.code) ? m.code : randomBytes(24).toString('hex') };
+      if (validKey(m.code)) notify();
       send(other, begin);
       send(s, begin);
       return;
