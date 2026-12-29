@@ -54,6 +54,7 @@ wss.on("connection", (s, req) => {
         do {
           code = randomBytes(4).toString("hex").toUpperCase();
         } while (rooms.has(code));
+        s.versus = m.versus === true;
         rooms.set(code, s);
         send(s, { type: "code", code });
         return;
@@ -63,8 +64,9 @@ wss.on("connection", (s, req) => {
         return s.close(1008, "unavailable");
       other.peer = s;
       s.peer = other;
-      send(other, { type: "begin" });
-      send(s, { type: "begin" });
+      const begin = { type: "begin", versus: other.versus };
+      send(other, begin);
+      send(s, begin);
       return;
     }
     if (
